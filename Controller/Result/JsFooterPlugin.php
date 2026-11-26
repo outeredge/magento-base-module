@@ -80,7 +80,7 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
             $script = substr($content, $scriptOpenPos, $scriptClosePos - $scriptOpenPos + strlen($scriptClose));
             $isXMagentoTemplate = strpos($script, 'text/x-magento-template') !== false;
 
-            if ($isXMagentoTemplate) {
+            if ($isXMagentoTemplate || $this->isInlineDataScript($script)) {
                 $scriptOpenPos = strpos($content, $scriptOpen, $scriptClosePos);
                 continue;
             }
@@ -107,6 +107,19 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
         }
 
         return $scripts;
+    }
+
+    /**
+     * Returns true for non-executable inline script payloads which must stay in
+     * place next to the DOM that consumes them, e.g. the JSON configuration of
+     * Hyva Alpine components (script type="application/json").
+     */
+    private function isInlineDataScript(string $script): bool
+    {
+        return (bool) preg_match(
+            '/<script[^>]*type=["\'](application\/(?:json|ld\+json|.*\+xml)|text\/x-template|importmap)["\']/i',
+            $script
+        );
     }
 
     /**
