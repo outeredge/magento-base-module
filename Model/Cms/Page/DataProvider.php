@@ -42,11 +42,18 @@ class DataProvider extends \Magento\Ui\DataProvider\AbstractDataProvider
         foreach ($items as $model) {
             $this->loadedData[$model->getId()] = $model->getData();
 
-            if ($model->getBannerImage()) {
-                $m['banner_image'][0]['name'] = $model->getBannerImage();
-                $m['banner_image'][0]['url'] = $this->getMediaUrl().$model->getBannerImage();
-                $fullData = $this->loadedData;
-                $this->loadedData[$model->getId()] = array_merge($fullData[$model->getId()], $m);
+            $filename = $model->getBannerImage();
+            if ($filename) {
+                $this->loadedData[$model->getId()]['banner_image'] = [[
+                    'name' => $filename,
+                    'url' => $this->getMediaUrl() . $filename,
+                    'type' => match (strtolower(pathinfo($filename, PATHINFO_EXTENSION))) {
+                        'jpg', 'jpeg' => 'image/jpeg',
+                        'png' => 'image/png',
+                        'gif' => 'image/gif',
+                        default => 'application/octet-stream',
+                    },
+                ]];
             }
         }
 
