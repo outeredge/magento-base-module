@@ -19,13 +19,10 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
 
     private const XML_PATH_DEV_MOVE_JS_TO_BOTTOM = 'dev/js/move_script_to_bottom';
 
-    private $oeScopeConfig;
-
-    public function __construct(ScopeConfigInterface $scopeConfig)
-     {
-        $this->oeScopeConfig = $scopeConfig;
-        parent::__construct($scopeConfig);
-     }
+    public function __construct(private readonly ScopeConfigInterface $scopeConfig)
+    {
+        parent::__construct($this->scopeConfig);
+    }
 
     /**
      * Moves all JavaScript tags to the end of body if this feature is enabled.
@@ -47,10 +44,9 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
         $bodyEndTagFound = strrpos($content, $bodyEndTag) !== false;
 
         if ($bodyEndTagFound) {
-            //outer/edge - CookieYes handles its own auto-blocking (post-scan) so manual iframe rewriting is skipped
-            if ($this->getCmpPlatform() !== null && $this->getCmpPlatform() !== CmpProvider::CMP_COOKIEYES) {
-                $content = $this->applyIframeCookieRestriction($content, 'youtube');
-                $content = $this->applyLiteYouTubeCookieRestriction($content, 'lite-youtube');
+            $provider = $this->getCmpPlatform();
+            if ($provider === CmpProvider::CMP_COOKIEBOT || $provider === CmpProvider::CMP_TERMLY) {
+                $content = $this->applyMediaCookieRestriction($content, $provider);
             }
             $scripts = $this->extractScriptTags($content);
             if ($scripts) {
@@ -116,7 +112,7 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
      */
     private function isDeferEnabled(): bool
     {
-        return $this->oeScopeConfig->isSetFlag(
+        return $this->scopeConfig->isSetFlag(
             self::XML_PATH_DEV_MOVE_JS_TO_BOTTOM,
             ScopeInterface::SCOPE_STORE
         );
@@ -124,85 +120,53 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
 
     private function getCmpPlatform(): ?string
     {
-        return $this->oeScopeConfig->getValue(
+        return $this->scopeConfig->getValue(
             self::XML_PATH_CMPPROVIDER,
             ScopeInterface::SCOPE_STORE
         );
     }
 
-    /**
-     * outer/edge
-     * https://support.cookiebot.com/hc/en-us/articles/360003790854-Iframe-cookie-consent-with-YouTube-example
-     *
-     * @param string $content
-     */
-    private function applyIframeCookieRestriction(&$content, $srcContains): string
+    private function applyMediaCookieRestriction(string $content, string $provider): string
     {
-        $iframeOpen = '<iframe';
-        $iframeClose = '</iframe>';
-        $iframeOpenPos = strpos($content, $iframeOpen);
+        // Consume comments, quoted attributes and raw-text elements without rewriting their contents.
+        // In particular, changing even one byte of an inline script invalidates its CSP hash.
+        $tags = <<<'REGEX'
+            ~<!--.*?(?:-->|\z)
+            | <(?<raw>script|style|textarea|title|xmp|noembed|noframes|noscript|iframe)(?=[\s/>])
+                (?<rawAttributes>(?:[^>"']++|"[^"]*"|'[^']*')*)>
+                (?<rawText>(?:[^<]++|<(?!/\k<raw>\s*>))*+(?:</\k<raw>\s*>|\z))
+            | <(?<tag>[a-z][\w:-]*)(?=[\s/>])(?<attributes>(?:[^>"']++|"[^"]*"|'[^']*')*)>
+            ~isx
+            REGEX;
 
-        while ($iframeOpenPos !== false) {
-            $scriptClosePos = strpos($content, $iframeClose, $iframeOpenPos);
-            if ($scriptClosePos === false) {
-                $scriptClosePos = strpos($content, '/>', $iframeOpenPos);
+        $cookiebot = $provider === CmpProvider::CMP_COOKIEBOT;
+        return preg_replace_callback($tags, static function (array $match) use ($cookiebot): string {
+            if (strtolower($match['raw'] ?? '') === 'iframe') {
+                $attributes = $match['rawAttributes'];
+                if (preg_match('~\b(?:youtube|data-cookieconsent|data-categories)\b~i', $attributes)) {
+                    return $match[0];
+                }
+
+                $source = $cookiebot
+                    ? 'data-cookieconsent="marketing" data-cookieblock-src'
+                    : 'data-categories="advertising" data-src';
+                $attributes = preg_replace(
+                    '~(?:"[^"]*"|\'[^\']*\')(*SKIP)(*F)|(\s)src(?=\s*=)~i',
+                    '$1' . $source,
+                    $attributes,
+                    1
+                ) ?? $attributes;
+
+                return '<' . $match['raw'] . $attributes . '>' . $match['rawText'];
             }
 
-            $iframe = substr($content, $iframeOpenPos, $scriptClosePos - $iframeOpenPos + strlen($iframeClose));
-
-            $skipScript = (
-                str_contains($iframe, $srcContains)
-                || str_contains($iframe, 'data-cookieconsent')
-                || str_contains($iframe, 'data-categories')
-            );
-
-            if ($skipScript) {
-                $iframeOpenPos = strpos($content, $iframeOpen, $scriptClosePos + 1);
-                continue;
+            if (strtolower($match['tag'] ?? '') === 'lite-youtube'
+                && !preg_match('~\b(?:cookieconsent-optin-marketing|data-categories)\b~i', $match['attributes'])) {
+                $consent = $cookiebot ? 'class="cookieconsent-optin-marketing"' : 'data-categories="advertising"';
+                return '<' . $match['tag'] . ' ' . $consent . $match['attributes'] . '>';
             }
 
-            if ($this->getCmpPlatform() == CmpProvider::CMP_COOKIEBOT) {
-                $newIframe = str_replace(' src=', ' data-cookieconsent="marketing" data-cookieblock-src=', $iframe);
-            } elseif ($this->getCmpPlatform() == CmpProvider::CMP_TERMLY) {
-                $newIframe = str_replace(' src=', ' data-categories="advertising" data-src=', $iframe);
-            }
-
-            $content = str_replace($iframe, $newIframe, $content);
-            $iframeOpenPos = strpos($content, $iframeOpen, $scriptClosePos + 1);
-        }
-
-        return $content;
-    }
-
-    private function applyLiteYouTubeCookieRestriction(&$content): string
-    {
-        $elOpen = '<lite-youtube';
-        $elClose = '</lite-youtube>';
-        $elOpenPos = strpos($content, $elOpen);
-
-        while ($elOpenPos !== false) {
-            $scriptClosePos = strpos($content, $elClose, $elOpenPos);
-            $element = substr($content, $elOpenPos, $scriptClosePos - $elOpenPos + strlen($elClose));
-
-            $skipScript = (str_contains($element, 'cookieconsent-optin-marketing') || str_contains($element, 'data-categories'));
-
-            if ($skipScript) {
-                $elOpenPos = strpos($content, $elOpen, $scriptClosePos);
-                continue;
-            }
-
-            if ($this->getCmpPlatform() == CmpProvider::CMP_COOKIEBOT) {
-                $newElement = str_replace('<lite-youtube', '<lite-youtube class="cookieconsent-optin-marketing"', $element);
-            } elseif ($this->getCmpPlatform() == CmpProvider::CMP_TERMLY) {
-                $newElement = str_replace('<lite-youtube', '<lite-youtube data-categories="advertising"', $element);
-            }
-
-            $content = str_replace($element, $newElement, $content);
-            $elOpenPos = strpos($content, $elOpen); // get new open pos with updated content
-            // Script cut out, continue search from its position.
-            $elOpenPos = strpos($content, $elOpen, $elOpenPos);
-        }
-
-        return $content;
+            return $match[0];
+        }, $content) ?? $content;
     }
 }
