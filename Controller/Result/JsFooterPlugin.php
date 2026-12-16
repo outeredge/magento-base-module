@@ -49,8 +49,12 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
         if ($bodyEndTagFound) {
             //outer/edge - CookieYes handles its own auto-blocking (post-scan) so manual iframe rewriting is skipped
             if ($this->getCmpPlatform() !== null && $this->getCmpPlatform() !== CmpProvider::CMP_COOKIEYES) {
+                // Consistent placeholder per script element so masking and unmasking stay paired.
+                $maskedScripts = [];
+                $content = $this->maskScriptElements($content, $maskedScripts);
                 $content = $this->applyIframeCookieRestriction($content, 'youtube');
                 $content = $this->applyLiteYouTubeCookieRestriction($content, 'lite-youtube');
+                $content = $this->unmaskScriptElements($content, $maskedScripts);
             }
             $scripts = $this->extractScriptTags($content);
             if ($scripts) {
@@ -61,6 +65,60 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
         }
 
         return $result;
+    }
+
+    /**
+     * Replaces the contents of every inline <script> element with a unique
+     * placeholder so markup-rewriting passes cannot match iframe or
+     * lite-youtube patterns that appear inside JavaScript strings.
+     *
+     * CSP hash-based inline script approval compares the served script bytes
+     * against hashes collected at render time, so any byte change inside a
+     * script breaks it. Masking keeps the rewrite passes byte-neutral for
+     * scripts while still allowing them on real HTML elements.
+     *
+     * @param string $content
+     * @param array<string, string> $maskedScripts Populated with placeholder => original script contents
+     */
+    private function maskScriptElements(string $content, array &$maskedScripts): string
+    {
+        $token = 'oeJfMask' . bin2hex(random_bytes(8));
+        $result = preg_replace_callback(
+            '/(<script\b[^>]*>)(.*?)(<\/script\s*>)/is',
+            static function (array $matches) use ($token, &$maskedScripts): string {
+                $placeholder = $token . count($maskedScripts);
+                $maskedScripts[$placeholder] = $matches[2];
+                return $matches[1] . $placeholder . $matches[3];
+            },
+            $content
+        );
+
+        if ($result === null) {
+            // Regex failure must not leave placeholders that can never be unmasked.
+            $maskedScripts = [];
+            return $content;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Restores script contents masked by maskScriptElements().
+     *
+     * @param string $content
+     * @param array<string, string> $maskedScripts placeholder => original script contents
+     */
+    private function unmaskScriptElements(string $content, array $maskedScripts): string
+    {
+        if ($maskedScripts === []) {
+            return $content;
+        }
+
+        return str_replace(
+            array_keys($maskedScripts),
+            array_values($maskedScripts),
+            $content
+        );
     }
 
     /**
