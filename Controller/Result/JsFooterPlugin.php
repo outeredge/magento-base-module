@@ -86,7 +86,8 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
         $result = preg_replace_callback(
             '/(<script\b[^>]*>)(.*?)(<\/script\s*>)/is',
             static function (array $matches) use ($token, &$maskedScripts): string {
-                $placeholder = $token . count($maskedScripts);
+                // Fixed-width index so no placeholder can be a prefix of another.
+                $placeholder = $token . str_pad((string) count($maskedScripts), 4, '0', STR_PAD_LEFT);
                 $maskedScripts[$placeholder] = $matches[2];
                 return $matches[1] . $placeholder . $matches[3];
             },
