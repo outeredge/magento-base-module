@@ -50,7 +50,7 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
             //outer/edge - CookieYes handles its own auto-blocking (post-scan) so manual iframe rewriting is skipped
             if ($this->getCmpPlatform() !== null && $this->getCmpPlatform() !== CmpProvider::CMP_COOKIEYES) {
                 $content = $this->applyIframeCookieRestriction($content, 'youtube');
-                $content = $this->applyLiteYouTubeCookieRestriction($content, 'lite-youtube');
+                $content = $this->applyLiteYouTubeCookieRestriction($content);
             }
             $scripts = $this->extractScriptTags($content);
             if ($scripts) {
@@ -140,6 +140,7 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
     {
         $iframeOpen = '<iframe';
         $iframeClose = '</iframe>';
+        $scriptRanges = $this->getScriptRanges($content);
         $iframeOpenPos = strpos($content, $iframeOpen);
 
         while ($iframeOpenPos !== false) {
@@ -149,6 +150,11 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
             }
 
             $iframe = substr($content, $iframeOpenPos, $scriptClosePos - $iframeOpenPos + strlen($iframeClose));
+
+            if ($this->isWithinScript($iframeOpenPos, strlen($iframe), $scriptRanges)) {
+                $iframeOpenPos = strpos($content, $iframeOpen, $iframeOpenPos + 1);
+                continue;
+            }
 
             $skipScript = (
                 str_contains($iframe, $srcContains)
@@ -161,14 +167,16 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
                 continue;
             }
 
+            $newIframe = $iframe;
             if ($this->getCmpPlatform() == CmpProvider::CMP_COOKIEBOT) {
                 $newIframe = str_replace(' src=', ' data-cookieconsent="marketing" data-cookieblock-src=', $iframe);
             } elseif ($this->getCmpPlatform() == CmpProvider::CMP_TERMLY) {
                 $newIframe = str_replace(' src=', ' data-categories="advertising" data-src=', $iframe);
             }
 
-            $content = str_replace($iframe, $newIframe, $content);
-            $iframeOpenPos = strpos($content, $iframeOpen, $scriptClosePos + 1);
+            $content = substr_replace($content, $newIframe, $iframeOpenPos, strlen($iframe));
+            $scriptRanges = $this->getScriptRanges($content);
+            $iframeOpenPos = strpos($content, $iframeOpen, $iframeOpenPos + strlen($newIframe));
         }
 
         return $content;
@@ -178,11 +186,17 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
     {
         $elOpen = '<lite-youtube';
         $elClose = '</lite-youtube>';
+        $scriptRanges = $this->getScriptRanges($content);
         $elOpenPos = strpos($content, $elOpen);
 
         while ($elOpenPos !== false) {
             $scriptClosePos = strpos($content, $elClose, $elOpenPos);
             $element = substr($content, $elOpenPos, $scriptClosePos - $elOpenPos + strlen($elClose));
+
+            if ($this->isWithinScript($elOpenPos, strlen($element), $scriptRanges)) {
+                $elOpenPos = strpos($content, $elOpen, $elOpenPos + 1);
+                continue;
+            }
 
             $skipScript = (str_contains($element, 'cookieconsent-optin-marketing') || str_contains($element, 'data-categories'));
 
@@ -191,18 +205,64 @@ class JsFooterPlugin extends \Magento\Theme\Controller\Result\JsFooterPlugin
                 continue;
             }
 
+            $newElement = $element;
             if ($this->getCmpPlatform() == CmpProvider::CMP_COOKIEBOT) {
                 $newElement = str_replace('<lite-youtube', '<lite-youtube class="cookieconsent-optin-marketing"', $element);
             } elseif ($this->getCmpPlatform() == CmpProvider::CMP_TERMLY) {
                 $newElement = str_replace('<lite-youtube', '<lite-youtube data-categories="advertising"', $element);
             }
 
-            $content = str_replace($element, $newElement, $content);
-            $elOpenPos = strpos($content, $elOpen); // get new open pos with updated content
-            // Script cut out, continue search from its position.
-            $elOpenPos = strpos($content, $elOpen, $elOpenPos);
+            $content = substr_replace($content, $newElement, $elOpenPos, strlen($element));
+            $scriptRanges = $this->getScriptRanges($content);
+            $elOpenPos = strpos($content, $elOpen, $elOpenPos + strlen($newElement));
         }
 
         return $content;
+    }
+
+    /**
+     * Returns start and end offsets of every script element in given content.
+     *
+     * @param string $content
+     * @return array
+     */
+    private function getScriptRanges(string $content): array
+    {
+        $ranges = [];
+        $scriptOpen = '<script';
+        $scriptClose = '</script>';
+        $scriptOpenPos = strpos($content, $scriptOpen);
+
+        while ($scriptOpenPos !== false) {
+            $scriptClosePos = strpos($content, $scriptClose, $scriptOpenPos);
+            $scriptEndPos = $scriptClosePos === false
+                ? strlen($content)
+                : $scriptClosePos + strlen($scriptClose);
+            $ranges[] = [$scriptOpenPos, $scriptEndPos];
+            $scriptOpenPos = strpos($content, $scriptOpen, $scriptEndPos);
+        }
+
+        return $ranges;
+    }
+
+    /**
+     * Returns whether the given content span overlaps any script element.
+     *
+     * @param int $start
+     * @param int $length
+     * @param array $scriptRanges
+     * @return bool
+     */
+    private function isWithinScript(int $start, int $length, array $scriptRanges): bool
+    {
+        $end = $start + max($length, 1);
+
+        foreach ($scriptRanges as [$scriptStart, $scriptEnd]) {
+            if ($start < $scriptEnd && $end > $scriptStart) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
